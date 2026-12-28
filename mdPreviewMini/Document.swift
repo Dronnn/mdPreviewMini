@@ -52,7 +52,6 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         textView.autoresizingMask = .width
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         textView.textContainerInset = NSSize(width: 28, height: 24)
-        textView.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
 
         let scrollView = NSScrollView(frame: window.contentLayoutRect)
         scrollView.hasVerticalScroller = true
@@ -77,12 +76,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     // MARK: - Modes
 
     @objc func toggleEditing(_ sender: Any?) {
-        if !textView.isEditable, !FileManager.default.isWritableFile(atPath: url.path) {
-            window.subtitle = "Read-only file"
-            NSSound.beep()
-            return
-        }
-        guard save() else { return }
+        guard textView.isEditable || isWritable, save() else { return }
         let top = sourceIndex(firstVisibleCharacter)
         let caret = sourceIndex(textView.selectedRange().location)
         textView.breakUndoCoalescing()
@@ -101,12 +95,47 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         }
     }
 
+    /// Works in both modes. The text length stays the same, so the anchors do too.
+    private func toggleCheckbox(near index: Int) {
+        guard isWritable, !reloadIfChanged() else { return }
+        var box = NSRange()
+        _ = storage.attribute(.link, at: index, longestEffectiveRange: &box, in: NSRange(location: 0, length: storage.length))
+        let state = NSRange(location: box.location + 1, length: 1)
+        guard box.length == 3, let isDone = storage.attribute(.check, at: state.location, effectiveRange: nil) as? Bool else { return }
+        let mark = isDone ? " " : "x"
+
+        if textView.isEditable {
+            let selection = textView.selectedRange()
+            textView.insertText(mark, replacementRange: state)
+            textView.setSelectedRange(selection)
+            return
+        }
+        source = (source as NSString).replacingCharacters(in: NSRange(location: sourceIndex(state.location), length: 1), with: mark)
+        storage.beginEditing()
+        storage.replaceCharacters(in: state, with: mark)
+        storage.addAttribute(.check, value: !isDone, range: state)
+        storage.endEditing()
+        pendingEdit = nil
+        isDirty = true
+        save()
+    }
+
+    private var isWritable: Bool {
+        if FileManager.default.isWritableFile(atPath: url.path) { return true }
+        window.subtitle = "Read-only file"
+        NSSound.beep()
+        return false
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         menuItem.state = textView.isEditable ? .on : .off
         return true
     }
 
     private func render() {
+        // The only links while editing are checkboxes, they look like plain brackets.
+        textView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
+        if layout.isReading { textView.linkTextAttributes?[.foregroundColor] = NSColor.linkColor }
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: source)
         Markdown.style(storage, reading: layout.isReading)
@@ -190,7 +219,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     @objc func save() -> Bool {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(save), object: nil)
         guard isDirty else { return true }
-        source = storage.snapshot
+        if textView.isEditable { source = storage.snapshot }
         do {
             if !source.canBeConverted(to: encoding) { encoding = .utf8 }
             try source.write(to: url, atomically: false, encoding: encoding)
@@ -241,6 +270,10 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if link as? String == Markdown.checkboxLink {
+            toggleCheckbox(near: charIndex)
+            return true
+        }
         guard let link = link as? String,
               let target = URL(string: link, relativeTo: url)?.absoluteURL else { return true }
         if !target.isFileURL {

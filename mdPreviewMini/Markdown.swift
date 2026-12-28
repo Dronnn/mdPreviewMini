@@ -5,6 +5,8 @@ extension NSAttributedString.Key {
     static let marker = Self("marker")
     /// Character drawn instead of the real one when reading.
     static let glyph = Self("glyph")
+    /// Checkbox state, set on the character between the brackets.
+    static let check = Self("check")
     /// Block decoration, see `Markdown.Block`.
     static let block = Self("block")
     /// Code fence that is still open after this line.
@@ -23,6 +25,9 @@ enum Markdown {
 
     static let bodyFont = NSFont.systemFont(ofSize: 15)
     static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    static let checkboxWidth: CGFloat = 18
+    /// Link target that marks a checkbox as clickable.
+    static let checkboxLink = "checkbox:"
     /// Background of code and table headers.
     static let fillColor = NSColor(name: nil) {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.06) : NSColor(white: 0, alpha: 0.04)
@@ -39,7 +44,8 @@ enum Markdown {
     private static let heading = regex(#"^ {0,3}(#{1,6})(?:[ \t]+|$)"#)
     private static let rule = regex(#"^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$"#)
     private static let quote = regex(#"^ {0,3}(?:> ?)+"#)
-    private static let list = regex(#"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(?:\[([ xX])\][ \t]+)?"#)
+    private static let list = regex(#"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(?=(\[[ xX]\](?:[ \t]|$))?)"#)
+    private static let checkbox = regex(#"(?:^|\|)[ \t]*(\[([ xX])\])(?=[ \t|]|$)"#)
     private static let tableRow = regex(#"^[ \t]*\|"#)
     private static let tableDivider = regex(#"^(?=[^|]*\|)(?=[^-]*-)[ \t:|-]++$"#)
     private static let pipe = regex(#"(?<!\\)\|"#)
@@ -136,27 +142,25 @@ enum Markdown {
 
     private static func styleListItem(_ storage: NSTextStorage, line: NSRange, match: NSTextCheckingResult, reading: Bool) {
         let text = storage.mutableString
-        let bullet = match.range(at: 2), check = match.range(at: 3)
-        let isTask = check.location != NSNotFound
+        let bullet = match.range(at: 2)
+        let isTask = match.range(at: 3).location != NSNotFound
         let isNumber = bullet.length > 1
 
         var first: CGFloat = 0
         var prefix = text.substring(with: match.range)
+        var checkbox: CGFloat = 0
         if reading {
             let columns = text.substring(with: match.range(at: 1)).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
             first = 10 + CGFloat(columns) * 9
-            prefix = isTask ? "☐ " : isNumber ? text.substring(with: bullet) + " " : "• "
+            if isTask { checkbox = checkboxWidth }
+            prefix = isTask ? " " : isNumber ? text.substring(with: bullet) + " " : "• "
         }
-        let hanging = first + (prefix as NSString).size(withAttributes: [.font: bodyFont]).width
+        let hanging = first + checkbox + (prefix as NSString).size(withAttributes: [.font: bodyFont]).width
         storage.addAttribute(.paragraphStyle, value: paragraph(indent: first, hanging: hanging), range: line)
 
         dim(storage, match.range(at: 1))
         if isTask {
-            dim(storage, NSRange(location: bullet.location, length: check.location - bullet.location))
-            dim(storage, NSRange(location: NSMaxRange(check), length: 1))
-            let isDone = text.character(at: check.location) != 32
-            storage.addAttribute(.glyph, value: isDone ? "☑" : "☐", range: check)
-            if reading { storage.addAttribute(.font, value: NSFont(name: "Menlo", size: 15) ?? bodyFont, range: check) }
+            dim(storage, NSRange(location: bullet.location, length: NSMaxRange(match.range) - bullet.location))
         } else {
             storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: bullet)
             if !isNumber { storage.addAttribute(.glyph, value: "•", range: bullet) }
@@ -171,6 +175,14 @@ enum Markdown {
             !literal.contains { NSIntersectionRange($0, range).length > 0 }
         }
 
+        for match in checkbox.matches(in: text, range: range) {
+            let box = match.range(at: 1), state = match.range(at: 2)
+            dim(storage, NSRange(location: box.location, length: 1))
+            dim(storage, NSRange(location: state.location + 1, length: 1))
+            storage.addAttribute(.link, value: checkboxLink, range: box)
+            storage.addAttribute(.check, value: storage.mutableString.character(at: state.location) != 32, range: state)
+            literal.append(box)
+        }
         for match in code.matches(in: text, range: range) {
             let ticks = match.range(at: 1).length
             let size = (storage.attribute(.font, at: match.range.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 15

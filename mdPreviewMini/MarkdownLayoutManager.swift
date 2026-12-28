@@ -23,7 +23,7 @@ final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             if !NSLocationInRange(index, range) {
                 attributes = textStorage.attributes(at: index, effectiveRange: &range)
             }
-            if attributes[.marker] != nil {
+            if attributes[.marker] != nil || attributes[.check] != nil {
                 newProperties[i] = .controlCharacter
                 isChanged = true
             } else if let character = (attributes[.glyph] as? String)?.utf16.first {
@@ -40,7 +40,51 @@ final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
 
     func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction,
                        forControlCharacterAt index: Int) -> NSLayoutManager.ControlCharacterAction {
-        isReading && textStorage?.attribute(.marker, at: index, effectiveRange: nil) != nil ? .zeroAdvancement : action
+        guard isReading, let textStorage else { return action }
+        if textStorage.attribute(.check, at: index, effectiveRange: nil) != nil { return .whitespace }
+        return textStorage.attribute(.marker, at: index, effectiveRange: nil) != nil ? .zeroAdvancement : action
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, boundingBoxForControlGlyphAt glyphIndex: Int, for textContainer: NSTextContainer,
+                       proposedLineFragment: NSRect, glyphPosition: NSPoint, characterIndex: Int) -> NSRect {
+        NSRect(x: glyphPosition.x, y: glyphPosition.y, width: Markdown.checkboxWidth, height: Markdown.checkboxWidth)
+    }
+
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        guard isReading else { return }
+        let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        textStorage?.enumerateAttribute(.check, in: characters) { value, range, _ in
+            guard let isDone = value as? Bool else { return }
+            let glyph = glyphIndexForCharacter(at: range.location)
+            let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let position = location(forGlyphAt: glyph)
+            drawCheckbox(NSRect(x: origin.x + line.minX + position.x + 1.5, y: origin.y + line.minY + position.y - 12.5, width: 15, height: 15),
+                         isDone: isDone)
+        }
+    }
+
+    private func drawCheckbox(_ rect: NSRect, isDone: Bool) {
+        let box = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3.5, yRadius: 3.5)
+        box.lineWidth = 1.5
+        guard isDone else {
+            NSColor.secondaryLabelColor.setStroke()
+            box.stroke()
+            return
+        }
+        NSColor.controlAccentColor.set()
+        box.fill()
+        box.stroke()
+        // The text view is flipped, y grows downwards.
+        let tick = NSBezierPath()
+        tick.move(to: NSPoint(x: rect.minX + 3.8, y: rect.minY + 7.8))
+        tick.line(to: NSPoint(x: rect.minX + 6.4, y: rect.minY + 10.6))
+        tick.line(to: NSPoint(x: rect.minX + 11.2, y: rect.minY + 4.6))
+        tick.lineWidth = 2
+        tick.lineCapStyle = .round
+        tick.lineJoinStyle = .round
+        NSColor.white.setStroke()
+        tick.stroke()
     }
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
