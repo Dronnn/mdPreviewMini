@@ -69,3 +69,7 @@ To open every `.md` file with it: select one in Finder, press `Cmd+I`, choose md
 ## Build
 
 Open `mdPreviewMini.xcodeproj` in Xcode 27 and run. There is nothing to install.
+
+## License
+
+[MIT](LICENSE), Andrew Maier
