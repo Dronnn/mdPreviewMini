@@ -39,7 +39,7 @@ Opening a heavy code editor just to read a `.md` file is too much. This app does
 - **Autosave.** Changes are written to the file as you type, no dialogs
 - **Clickable checkboxes.** Tick tasks with the mouse, even while reading
 - **Real tables.** Aligned columns, wrapped cells, a proper grid
-- **Stays in sync.** If another app changes the file, it is reloaded
+- **Live updates.** When another app changes the file, you see it right away, and your place stays
 - **Light and dark** appearance, follows the system
 
 Headings, bold, italic, strikethrough, inline code, code blocks, quotes, nested lists, tasks, tables, links and rules are supported. Images are shown as their captions.

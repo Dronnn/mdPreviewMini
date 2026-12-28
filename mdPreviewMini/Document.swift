@@ -9,13 +9,18 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     private let storage = NSTextStorage()
     private let layout = MarkdownLayoutManager()
     private let textView: NSTextView
-    /// Text of the file. While editing, the text view is ahead of it.
+    /// Text of the file on disk. While editing, the text view is ahead of it.
     private var source = ""
     private var anchors: [Markdown.Anchor] = []
     private let undo = UndoManager()
     private var encoding = String.Encoding.utf8
-    private var modified: Date?
+    private var version: Version?
     private var isDirty = false
+    /// A failed write has cut the file, the full text is only in this window.
+    private var isDamaged = false
+    private var isSaveScheduled = false
+    private var watcher: DispatchSourceFileSystemObject?
+    private var isCheckScheduled = false
     /// Edited area as distances from the start and from the end of the text.
     private var pendingEdit: (head: Int, tail: Int)?
 
@@ -71,6 +76,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         }
 
         render()
+        watch()
     }
 
     // MARK: - Modes
@@ -110,14 +116,18 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
             textView.setSelectedRange(selection)
             return
         }
-        source = (source as NSString).replacingCharacters(in: NSRange(location: sourceIndex(state.location), length: 1), with: mark)
+        do {
+            try write((source as NSString).replacingCharacters(in: NSRange(location: sourceIndex(state.location), length: 1), with: mark))
+        } catch {
+            NSAlert(error: error).runModal()
+            return
+        }
+        undo.removeAllActions()
         storage.beginEditing()
         storage.replaceCharacters(in: state, with: mark)
         storage.addAttribute(.check, value: !isDone, range: state)
         storage.endEditing()
         pendingEdit = nil
-        isDirty = true
-        save()
     }
 
     private var isWritable: Bool {
@@ -139,9 +149,10 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: source)
         Markdown.style(storage, reading: layout.isReading)
-        anchors = layout.isReading ? Markdown.renderTables(storage) : [(0, 0)]
+        anchors = layout.isReading ? Markdown.renderTables(storage, source: source) : [(0, 0)]
         storage.endEditing()
         pendingEdit = nil
+        window.subtitle = ""
         updateTypingAttributes()
     }
 
@@ -173,21 +184,32 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         textView.visibleRect.minY <= 0 ? 0 : layout.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil).location
     }
 
-    private func scroll(toCharacter index: Int) {
+    private func scroll(toCharacter index: Int, offset: CGFloat = 0) {
         guard index > 0, index < storage.length else { return }
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: index + 1))
-        let rect = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil)
-        textView.scroll(NSPoint(x: 0, y: rect.minY + textView.textContainerOrigin.y))
+        textView.scroll(NSPoint(x: 0, y: lineTop(at: index) + offset))
+    }
+
+    private func lineTop(at index: Int) -> CGFloat {
+        guard index < storage.length else { return 0 }
+        return layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil).minY + textView.textContainerOrigin.y
     }
 
     // MARK: - File
 
-    private var modificationDate: Date? {
-        try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+    /// Tells whether the file is still the one that was read or written last.
+    private struct Version: Equatable {
+        let date: Date?, size: Int?
+    }
+
+    /// Nil if there is no file.
+    private var diskVersion: Version? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return Version(date: attributes[.modificationDate] as? Date, size: attributes[.size] as? Int)
     }
 
     private func load() throws {
-        let date = modificationDate
+        let current = diskVersion
         let data = try Data(contentsOf: url)
         var text = String(data: data, encoding: .utf8)
         encoding = .utf8
@@ -198,44 +220,156 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
             text = converted as String?
         }
         guard let text else { throw CocoaError(.fileReadUnknownStringEncoding, userInfo: [NSURLErrorKey: url]) }
-        modified = date
+        version = current
         source = text
     }
 
-    /// Picks up changes made by other apps. Returns true if the text was replaced.
+    /// Picks up changes made by other apps. Returns true if the text on screen was out of date.
     @discardableResult
     private func reloadIfChanged() -> Bool {
-        guard !isDirty, let date = modificationDate, date != modified else { return false }
-        let top = firstVisibleCharacter
-        guard (try? load()) != nil else { return false }
+        guard !isDirty, !isDamaged, let current = diskVersion, current != version else { return false }
+        let view = textView.visibleRect
+        let followsEnd = !textView.isEditable && view.minY > 0 && view.maxY > textView.bounds.maxY - 40
+        let top = firstVisibleCharacter, selection = textView.selectedRange()
+        let offset = view.minY - lineTop(at: top)
+        let old = storage.snapshot as NSString
+        guard (try? load()) != nil else {
+            window.subtitle = "The file has changed and cannot be read"
+            return true
+        }
         undo.removeAllActions()
         render()
-        scroll(toCharacter: top)
+
+        /// Finds the same place by the text that follows it.
+        func moved(_ index: Int) -> Int {
+            let new = storage.mutableString
+            if new.hasPrefix(old.substring(to: index)) { return index }
+            let size = 80
+            for start in stride(from: index, to: index + 10 * size, by: size) where start + size <= old.length {
+                let mark = old.substring(with: NSRange(location: start, length: size)), middle = min(start, new.length)
+                let found = [new.range(of: mark, options: .literal, range: NSRange(location: middle, length: new.length - middle)),
+                             new.range(of: mark, options: [.literal, .backwards], range: NSRange(location: 0, length: middle))]
+                    .filter { $0.length > 0 }.map(\.location)
+                if let nearest = found.min(by: { abs($0 - start) < abs($1 - start) }) { return max(0, nearest - (start - index)) }
+            }
+            return min(max(0, index + new.length - old.length), new.length)
+        }
+        let selected = NSRange(location: moved(selection.location), length: selection.length)
+        let isSelectionSame = NSMaxRange(selected) <= storage.length
+            && storage.mutableString.substring(with: selected) == old.substring(with: selection)
+        textView.setSelectedRange(isSelectionSame ? selected : NSRange(location: selected.location, length: 0))
+        if followsEnd {
+            textView.scrollToEndOfDocument(nil)
+        } else if view.minY > 0 {
+            scroll(toCharacter: moved(top), offset: offset)
+        }
         return true
     }
 
+    /// Shows changes made by other apps right away.
+    private func watch() {
+        let file = Darwin.open(url.path, O_EVTONLY)
+        guard file >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file, eventMask: [.write, .extend, .attrib, .delete, .rename], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, let event = watcher?.data else { return }
+            if !event.isDisjoint(with: [.delete, .rename]) {
+                // Many apps replace the file with a new one, watch that one instead.
+                watcher?.cancel()
+                watcher = nil
+            }
+            scheduleCheck()
+        }
+        source.setCancelHandler { close(file) }
+        source.resume()
+        watcher = source
+    }
+
+    /// Several changes in a row are shown together.
+    private func scheduleCheck() {
+        guard !isCheckScheduled else { return }
+        isCheckScheduled = true
+        perform(#selector(checkFile), with: nil, afterDelay: 0.2)
+    }
+
+    @objc private func checkFile() {
+        isCheckScheduled = false
+        if watcher == nil { watch() }
+        reloadIfChanged()
+    }
+
     /// Writes in place, so the file keeps its tags, permissions and links.
+    private func write(_ text: String) throws {
+        let newEncoding = text.canBeConverted(to: encoding) ? encoding : .utf8
+        let old = diskVersion
+        do {
+            try text.write(to: url, atomically: false, encoding: newEncoding)
+        } catch {
+            // The failed write may have cut the file, put the last good text back.
+            if isDamaged || diskVersion != old {
+                isDamaged = true
+                do { try source.write(to: url, atomically: false, encoding: encoding) } catch { throw DamagedFile() }
+                isDamaged = false
+                version = diskVersion
+            }
+            throw error
+        }
+        isDamaged = false
+        version = diskVersion
+        source = text
+        encoding = newEncoding
+    }
+
+    private struct DamagedFile: LocalizedError {
+        let errorDescription: String? = "The file could not be saved and is damaged on disk"
+        let recoverySuggestion: String? = "This window has the only full copy of the text. Copy it to another place before closing."
+    }
+
     @discardableResult
     @objc func save() -> Bool {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(save), object: nil)
-        guard isDirty else { return true }
-        if textView.isEditable { source = storage.snapshot }
+        isSaveScheduled = false
+        guard isDirty || isDamaged else { return true }
         do {
-            if !source.canBeConverted(to: encoding) { encoding = .utf8 }
-            try source.write(to: url, atomically: false, encoding: encoding)
-            modified = modificationDate
+            // Asks again if the file changes while the question is open.
+            while !isDamaged, case let current = diskVersion, current != version {
+                let keepsEdits = shouldKeepEdits(fileExists: current != nil)
+                guard diskVersion == current else { continue }
+                if keepsEdits { break }
+                if current != nil { try load() }
+                dropEdits()
+                return true
+            }
+            try write(textView.isEditable ? storage.snapshot : source)
             isDirty = false
             return true
         } catch {
             let alert = NSAlert(error: error)
             alert.addButton(withTitle: "Keep Editing")
-            alert.addButton(withTitle: "Discard Changes")
+            alert.addButton(withTitle: isDamaged ? "Give Up This Text" : "Discard Changes")
             if alert.runModal() == .alertFirstButtonReturn { return false }
-            isDirty = false
+            isDamaged = false
             try? load()
-            render()
+            dropEdits()
             return true
         }
+    }
+
+    private func shouldKeepEdits(fileExists: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "“\(url.lastPathComponent)” was \(fileExists ? "changed by another app" : "moved or deleted")"
+        alert.informativeText = "You have edits that are not saved yet."
+        alert.addButton(withTitle: fileExists ? "Keep Mine" : "Save Here Again")
+        alert.addButton(withTitle: fileExists ? "Load the Other One" : "Discard Changes")
+        // The alert can appear while typing, so Return must not pick an answer.
+        alert.buttons.forEach { $0.keyEquivalent = "" }
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func dropEdits() {
+        isDirty = false
+        undo.removeAllActions()
+        render()
     }
 
     // MARK: - Delegates
@@ -258,7 +392,8 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
             updateTypingAttributes()
         }
         isDirty = true
-        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(save), object: nil)
+        guard !isSaveScheduled else { return }
+        isSaveScheduled = true
         perform(#selector(save), with: nil, afterDelay: 0.5)
     }
 
@@ -292,7 +427,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        reloadIfChanged()
+        checkFile()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -301,6 +436,8 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
 
     func windowWillClose(_ notification: Notification) {
         window.saveFrame(usingName: "main")
+        watcher?.cancel()
+        NSObject.cancelPreviousPerformRequests(withTarget: self)
         onClose?()
     }
 }

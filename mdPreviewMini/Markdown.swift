@@ -40,7 +40,7 @@ enum Markdown {
     private static let gapFont = NSFont.systemFont(ofSize: 5)
     private static let headingFonts = [28, 23, 19, 17, 15, 14].map { NSFont.boldSystemFont(ofSize: $0) }
 
-    private static let fence = regex(#"^[ \t]*(`{3,}|~{3,})[^`]*$"#)
+    private static let fence = regex(#"^[ \t]*(`{3,}|~{3,}+)[^`]*$"#)
     private static let heading = regex(#"^ {0,3}(#{1,6})(?:[ \t]+|$)"#)
     private static let rule = regex(#"^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$"#)
     private static let quote = regex(#"^ {0,3}(?:> ?)+"#)
@@ -51,16 +51,17 @@ enum Markdown {
     private static let pipe = regex(#"(?<!\\)\|"#)
 
     private static let code = regex(#"(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)"#)
-    private static let link = regex(#"(?<!\\)(!?\[)([^\]]*)(\]\(<?([^)\s>]+)[^)]*\))"#)
+    private static let link = regex(#"(?<!\\)(!?\[)([^\[\]]*)(\]\(<?([^)\s>]++)[^)]*\))"#)
     private static let bareLink = regex(#"https?://[^\s<>|)\]]*[^\s<>|)\].,;:!?'"*_]"#)
     private static let escape = regex(#"\\(?=[!-/:-@\[-`{-~])"#)
+    /// The length limit keeps very long lines fast.
     private static let emphasis: [(NSRegularExpression, NSFontDescriptor.SymbolicTraits)] = [
-        (regex(#"(?<![\\*])(\*{3})(?=[^\s*])(.+?)(?<=[^\s\\])(\*{3})(?!\*)"#), [.bold, .italic]),
-        (regex(#"(?<![\\*])(\*\*)(?=\S)(.+?)(?<=[^\s\\])(\*\*)(?!\*)"#), .bold),
-        (regex(#"(?<![\\\w])(__)(?=\S)(.+?)(?<=[^\s\\])(__)(?!\w)"#), .bold),
-        (regex(#"(?<![\\*])(\*)(?=[^\s*])((?:[^*]|\*\*)+?)(?<=[^\s\\*])(\*)(?!\*)"#), .italic),
-        (regex(#"(?<![\\\w])(_)(?=[^\s_])(.+?)(?<=[^\s\\_])(_)(?!\w)"#), .italic),
-        (regex(#"(?<![\\~])(~~)(?=\S)(.+?)(?<=[^\s\\])(~~)(?!~)"#), []),
+        (regex(#"(?<![\\*])(\*{3})(?=[^\s*])(.{1,1000}?)(?<=[^\s\\])(\*{3})(?!\*)"#), [.bold, .italic]),
+        (regex(#"(?<![\\*])(\*\*)(?=\S)(.{1,1000}?)(?<=[^\s\\])(\*\*)(?!\*)"#), .bold),
+        (regex(#"(?<![\\\w])(__)(?=\S)(.{1,1000}?)(?<=[^\s\\])(__)(?!\w)"#), .bold),
+        (regex(#"(?<![\\*])(\*)(?=[^\s*])((?:[^*]|\*\*){1,1000}?)(?<=[^\s\\*])(\*)(?!\*)"#), .italic),
+        (regex(#"(?<![\\\w])(_)(?=[^\s_])(.{1,1000}?)(?<=[^\s\\_])(_)(?!\w)"#), .italic),
+        (regex(#"(?<![\\~])(~~)(?=\S)(.{1,1000}?)(?<=[^\s\\])(~~)(?!~)"#), []),
     ]
 
     // MARK: - Styling
@@ -170,10 +171,11 @@ enum Markdown {
     private static func styleInline(_ storage: NSTextStorage, _ range: NSRange, reading: Bool) {
         guard range.length > 0 else { return }
         let text = storage.string
-        var literal: [NSRange] = []
+        var literal = IndexSet()
         func isFree(_ range: NSRange) -> Bool {
-            !literal.contains { NSIntersectionRange($0, range).length > 0 }
+            !literal.intersects(integersIn: range.lowerBound..<range.upperBound)
         }
+        func occupy(_ range: NSRange) { literal.insert(integersIn: range.lowerBound..<range.upperBound) }
 
         for match in checkbox.matches(in: text, range: range) {
             let box = match.range(at: 1), state = match.range(at: 2)
@@ -181,7 +183,7 @@ enum Markdown {
             dim(storage, NSRange(location: state.location + 1, length: 1))
             storage.addAttribute(.link, value: checkboxLink, range: box)
             storage.addAttribute(.check, value: storage.mutableString.character(at: state.location) != 32, range: state)
-            literal.append(box)
+            occupy(box)
         }
         for match in code.matches(in: text, range: range) {
             let ticks = match.range(at: 1).length
@@ -190,23 +192,26 @@ enum Markdown {
                                    .backgroundColor: fillColor], range: match.range(at: 2))
             dim(storage, NSRange(location: match.range.location, length: ticks))
             dim(storage, NSRange(location: NSMaxRange(match.range) - ticks, length: ticks))
-            literal.append(match.range)
+            occupy(match.range)
         }
 
         func addLink(_ target: String, _ range: NSRange) {
             storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range)
             if reading { storage.addAttribute(.link, value: target, range: range) }
         }
-        for match in link.matches(in: text, range: range) where isFree(match.range(at: 1)) && isFree(match.range(at: 3)) {
+        // Without the last bracket, unfinished links in a long line would be slow.
+        let lastBracket = storage.mutableString.range(of: ")", options: .backwards, range: range)
+        let links = lastBracket.length == 0 ? [] : link.matches(in: text, range: NSRange(location: range.location, length: NSMaxRange(lastBracket) - range.location))
+        for match in links where isFree(match.range(at: 1)) && isFree(match.range(at: 3)) {
             addLink(storage.mutableString.substring(with: match.range(at: 4)), match.range(at: 2))
             dim(storage, match.range(at: 1))
             dim(storage, match.range(at: 3))
-            literal.append(match.range(at: 1))
-            literal.append(match.range(at: 3))
+            occupy(match.range(at: 1))
+            occupy(match.range(at: 3))
         }
         for match in bareLink.matches(in: text, range: range) where isFree(match.range) {
             addLink(storage.mutableString.substring(with: match.range), match.range)
-            literal.append(match.range)
+            occupy(match.range)
         }
 
         for (regex, traits) in emphasis {
@@ -230,9 +235,13 @@ enum Markdown {
     /// Places where the text with rendered tables and the source text match again.
     typealias Anchor = (source: Int, rendered: Int)
 
+    /// Bigger tables stay plain text, every cell costs memory.
+    private static let maxCells = 20_000
+
     /// Replaces the source of every table in the styled text with a real one.
-    static func renderTables(_ storage: NSTextStorage) -> [Anchor] {
-        let text = storage.snapshot as NSString
+    static func renderTables(_ storage: NSTextStorage, source: String) -> [Anchor] {
+        guard source.contains("|") else { return [(0, 0)] }
+        let text = source as NSString
         var anchors: [Anchor] = [(0, 0)]
         var shift = 0
         var header: NSRange?
@@ -266,6 +275,7 @@ enum Markdown {
                 end = location
             }
             location = end
+            guard rows.count * titles.count <= maxCells else { continue }
 
             let alignments = dividers.map { range -> NSTextAlignment in
                 let mark = text.substring(with: range)
