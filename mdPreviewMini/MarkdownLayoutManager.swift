@@ -50,6 +50,16 @@ final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         NSRect(x: glyphPosition.x, y: glyphPosition.y, width: Markdown.checkboxWidth, height: Markdown.checkboxWidth)
     }
 
+    /// Hidden syntax must not split a word from what follows it, like the dot after a link.
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt index: Int) -> Bool {
+        guard isReading, let textStorage, index > 0, index < textStorage.length else { return true }
+        func isHidden(_ index: Int) -> Bool { textStorage.attribute(.marker, at: index, effectiveRange: nil) != nil }
+        guard isHidden(index) || isHidden(index - 1) else { return true }
+        var previous = index - 1
+        while previous > 0, isHidden(previous) { previous -= 1 }
+        return [9, 10, 32, 45].contains(textStorage.mutableString.character(at: previous))
+    }
+
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard isReading else { return }
