@@ -15,10 +15,7 @@
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/dark.png">
-  <img src="assets/light.png" alt="The same file while reading and while editing">
-</picture>
+<img src="assets/screenshot.png" alt="The same file while reading in light mode and while editing in dark mode">
 
 <p align="center"><sub>The same file: reading on the left, editing on the right</sub></p>
 
