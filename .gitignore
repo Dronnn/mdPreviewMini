@@ -1,0 +1,21 @@
+# Xcode
+xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+
+# macOS
+.DS_Store
+
+# Local notes
+docs/
+logs/
+tasks/
+*.log
+
+# Secrets
+.env*
+*.p8
+*.p12
+*.pem
+*.mobileprovision
