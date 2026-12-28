@@ -246,7 +246,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         if !target.isFileURL {
             if ["http", "https", "mailto"].contains(target.scheme?.lowercased()) { NSWorkspace.shared.open(target) }
         } else if ["md", "markdown"].contains(target.pathExtension.lowercased()) {
-            NSApp.delegate?.application?(NSApp, open: [URL(filePath: target.path)])
+            NSApp.delegate?.application?(NSApp, open: [URL(fileURLWithPath: target.path)])
         } else if target.path != url.path {
             NSWorkspace.shared.activateFileViewerSelecting([target])
         }

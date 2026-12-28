@@ -23,6 +23,10 @@ enum Markdown {
 
     static let bodyFont = NSFont.systemFont(ofSize: 15)
     static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    /// Background of code and table headers.
+    static let fillColor = NSColor(name: nil) {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.06) : NSColor(white: 0, alpha: 0.04)
+    }
     static let base: [NSAttributedString.Key: Any] = [
         .font: bodyFont, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph(),
     ]
@@ -171,7 +175,7 @@ enum Markdown {
             let ticks = match.range(at: 1).length
             let size = (storage.attribute(.font, at: match.range.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 15
             storage.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: size - 2, weight: .regular),
-                                   .backgroundColor: NSColor.quaternarySystemFill], range: match.range(at: 2))
+                                   .backgroundColor: fillColor], range: match.range(at: 2))
             dim(storage, NSRange(location: match.range.location, length: ticks))
             dim(storage, NSRange(location: NSMaxRange(match.range) - ticks, length: ticks))
             literal.append(match.range)
@@ -337,7 +341,7 @@ enum Markdown {
         block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
         block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .maxX)
         block.verticalAlignment = .middleAlignment
-        if row == 0 { block.backgroundColor = .quaternarySystemFill }
+        if row == 0 { block.backgroundColor = fillColor }
         let style = NSMutableParagraphStyle()
         style.textBlocks = [block]
         style.alignment = alignment

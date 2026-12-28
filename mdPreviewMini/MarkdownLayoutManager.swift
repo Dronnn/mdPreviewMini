@@ -56,7 +56,7 @@ final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
 
             switch block {
             case .code:
-                NSColor.quaternarySystemFill.setFill()
+                Markdown.fillColor.setFill()
                 area.fill(using: .sourceOver)
             case .quote:
                 NSColor.tertiaryLabelColor.setFill()
