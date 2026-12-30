@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func openDocument(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [UTType("net.daringfireball.markdown"), .plainText].compactMap(\.self)
+        panel.allowedContentTypes = [UTType("net.daringfireball.markdown"), .plainText, .json, .yaml].compactMap(\.self)
         if panel.runModal() == .OK { panel.urls.forEach(open) }
         if documents.isEmpty { NSApp.terminate(nil) }
     }
