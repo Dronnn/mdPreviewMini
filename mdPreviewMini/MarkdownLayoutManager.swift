@@ -12,28 +12,30 @@ final class MarkdownLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                        forGlyphRange glyphRange: NSRange) -> Int {
         guard isReading, let textStorage else { return 0 }
         let count = glyphRange.length
-        var newGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: count))
-        var newProperties = Array(UnsafeBufferPointer(start: properties, count: count))
-        var isChanged = false
-        var attributes: [NSAttributedString.Key: Any] = [:]
+        var newGlyphs: [CGGlyph] = [], newProperties: [NSLayoutManager.GlyphProperty] = []
+        var isHidden = false, replacement: UniChar?
         var range = NSRange()
 
         for i in 0..<count {
             let index = characterIndexes[i]
             if !NSLocationInRange(index, range) {
-                attributes = textStorage.attributes(at: index, effectiveRange: &range)
+                let attributes = textStorage.attributes(at: index, effectiveRange: &range)
+                isHidden = attributes[.marker] != nil || attributes[.check] != nil
+                replacement = (attributes[.glyph] as? String)?.utf16.first
             }
-            if attributes[.marker] != nil || attributes[.check] != nil {
+            guard isHidden || replacement != nil else { continue }
+            if newGlyphs.isEmpty {
+                newGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: count))
+                newProperties = Array(UnsafeBufferPointer(start: properties, count: count))
+            }
+            if isHidden {
                 newProperties[i] = .controlCharacter
-                isChanged = true
-            } else if let character = (attributes[.glyph] as? String)?.utf16.first {
-                var character = character
+            } else if var character = replacement {
                 CTFontGetGlyphsForCharacters(font, &character, &newGlyphs[i], 1)
                 newProperties[i] = []
-                isChanged = true
             }
         }
-        guard isChanged else { return 0 }
+        guard !newGlyphs.isEmpty else { return 0 }
         setGlyphs(newGlyphs, properties: newProperties, characterIndexes: characterIndexes, font: font, forGlyphRange: glyphRange)
         return count
     }

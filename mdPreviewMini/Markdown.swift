@@ -55,6 +55,8 @@ enum Markdown {
     private static let tableDivider = regex(#"^(?=[^|]*\|)(?=[^-]*-)[ \t:|-]++$"#)
     private static let pipe = regex(#"(?<!\\)\|"#)
 
+    /// Every inline pattern needs one of these, most lines have none.
+    private static let inlineMarks = CharacterSet(charactersIn: "[`*_~\\:")
     private static let code = regex(#"(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)"#)
     private static let link = regex(#"(?<!\\)(!?\[)([^\[\]]*)(\]\(<?([^)\s>]++)[^)]*\))"#)
     private static let bareLink = regex(#"https?://[^\s<>|)\]]*[^\s<>|)\].,;:!?'"*_]"#)
@@ -72,16 +74,16 @@ enum Markdown {
     // MARK: - Styling
 
     /// Styles the lines touched by `start...end`, then goes on only while the code fence state keeps changing.
-    static func style(_ storage: NSTextStorage, from start: Int = 0, to end: Int = .max, reading: Bool) {
+    static func style(_ storage: NSMutableAttributedString, from start: Int = 0, to end: Int = .max, reading: Bool) {
         let text = storage.mutableString
         var location = text.lineRange(for: NSRange(location: start, length: 0)).location
         var openFence = location > 0 ? storage.attribute(.fence, at: location - 1, effectiveRange: nil) as? String : nil
 
         storage.beginEditing()
         while location < text.length {
-            var line = NSRange(), next = 0, contentsEnd = 0
+            var next = 0, contentsEnd = 0
             text.getLineStart(nil, end: &next, contentsEnd: &contentsEnd, for: NSRange(location: location, length: 0))
-            line = NSRange(location: location, length: next - location)
+            let line = NSRange(location: location, length: next - location)
             let content = NSRange(location: location, length: contentsEnd - location)
 
             let oldFence = storage.attribute(.fence, at: next - 1, effectiveRange: nil) as? String
@@ -94,30 +96,12 @@ enum Markdown {
         storage.endEditing()
     }
 
-    private static func styleLine(_ storage: NSTextStorage, line: NSRange, content: NSRange,
+    private static func styleLine(_ storage: NSMutableAttributedString, line: NSRange, content: NSRange,
                                   openFence: inout String?, reading: Bool) {
-        let text = storage.string
         storage.setAttributes(base, range: line)
+        if styleFence(storage, line: line, content: content, openFence: &openFence, reading: reading) { return }
 
-        let fenceMatch = fence.firstMatch(in: text, range: content)
-        if openFence != nil || fenceMatch != nil {
-            let mark = fenceMatch.map { storage.mutableString.substring(with: $0.range(at: 1)) }
-            storage.addAttributes([.font: codeFont, .block: Block.code.rawValue, .paragraphStyle: paragraph(indent: 12)], range: line)
-            if let open = openFence {
-                if let mark, mark.hasPrefix(open), storage.mutableString.substring(with: content).hasSuffix(mark) {
-                    openFence = nil
-                    dim(storage, content)
-                    if reading { storage.addAttribute(.font, value: gapFont, range: line) }
-                }
-            } else {
-                openFence = mark
-                dim(storage, content)
-                if reading { storage.addAttribute(.font, value: gapFont, range: line) }
-            }
-            if let openFence { storage.addAttribute(.fence, value: openFence, range: line) }
-            return
-        }
-
+        let text = storage.string
         var inline = content
         func skip(_ length: Int) {
             inline = NSRange(location: content.location + length, length: content.length - length)
@@ -146,7 +130,29 @@ enum Markdown {
         styleInline(storage, inline, reading: reading)
     }
 
-    private static func styleListItem(_ storage: NSTextStorage, line: NSRange, match: NSTextCheckingResult, reading: Bool) {
+    /// Returns true if the line is a part of a code block.
+    private static func styleFence(_ storage: NSMutableAttributedString, line: NSRange, content: NSRange,
+                                   openFence: inout String?, reading: Bool) -> Bool {
+        let match = fence.firstMatch(in: storage.string, range: content)
+        guard openFence != nil || match != nil else { return false }
+        storage.addAttributes([.font: codeFont, .block: Block.code.rawValue, .paragraphStyle: paragraph(indent: 12)], range: line)
+
+        let mark = match.map { storage.mutableString.substring(with: $0.range(at: 1)) }
+        let isClosing = if let openFence, let mark {
+            mark.hasPrefix(openFence) && storage.mutableString.substring(with: content).hasSuffix(mark)
+        } else {
+            false
+        }
+        if openFence == nil || isClosing {
+            openFence = isClosing ? nil : mark
+            dim(storage, content)
+            if reading { storage.addAttribute(.font, value: gapFont, range: line) }
+        }
+        if let openFence { storage.addAttribute(.fence, value: openFence, range: line) }
+        return true
+    }
+
+    private static func styleListItem(_ storage: NSMutableAttributedString, line: NSRange, match: NSTextCheckingResult, reading: Bool) {
         let text = storage.mutableString
         let bullet = match.range(at: 2)
         let isTask = match.range(at: 3).location != NSNotFound
@@ -161,7 +167,7 @@ enum Markdown {
             if isTask { checkbox = checkboxWidth }
             prefix = isTask ? " " : isNumber ? text.substring(with: bullet) + " " : "• "
         }
-        let hanging = first + checkbox + (prefix as NSString).size(withAttributes: [.font: bodyFont]).width
+        let hanging = first + checkbox + width(of: prefix)
         storage.addAttribute(.paragraphStyle, value: paragraph(indent: first, hanging: hanging), range: line)
 
         dim(storage, match.range(at: 1))
@@ -173,8 +179,8 @@ enum Markdown {
         }
     }
 
-    private static func styleInline(_ storage: NSTextStorage, _ range: NSRange, reading: Bool) {
-        guard range.length > 0 else { return }
+    private static func styleInline(_ storage: NSMutableAttributedString, _ range: NSRange, reading: Bool) {
+        guard storage.mutableString.rangeOfCharacter(from: inlineMarks, range: range).length > 0 else { return }
         let text = storage.string
         var literal = IndexSet()
         func isFree(_ range: NSRange) -> Bool {
@@ -193,7 +199,7 @@ enum Markdown {
         for match in code.matches(in: text, range: range) {
             let ticks = match.range(at: 1).length
             let size = (storage.attribute(.font, at: match.range.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 15
-            storage.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: size - 2, weight: .regular),
+            storage.addAttributes([.font: codeFont(size: size - 2),
                                    .backgroundColor: fillColor], range: match.range(at: 2))
             dim(storage, NSRange(location: match.range.location, length: ticks))
             dim(storage, NSRange(location: NSMaxRange(match.range) - ticks, length: ticks))
@@ -237,17 +243,19 @@ enum Markdown {
 
     // MARK: - Tables
 
-    /// Places where the text with rendered tables and the source text match again.
-    typealias Anchor = (source: Int, rendered: Int)
+    /// Place where the text with rendered tables and the source text match again.
+    struct Anchor {
+        let source: Int, rendered: Int
+    }
 
     /// Bigger tables stay plain text, every cell costs memory.
     private static let maxCells = 20_000
 
     /// Replaces the source of every table in the styled text with a real one.
-    static func renderTables(_ storage: NSTextStorage, source: String) -> [Anchor] {
-        guard source.contains("|") else { return [(0, 0)] }
+    static func renderTables(_ storage: NSMutableAttributedString, source: String) -> [Anchor] {
+        guard source.utf8.contains(UInt8(ascii: "|")) else { return [] }
         let text = source as NSString
-        var anchors: [Anchor] = [(0, 0)]
+        var anchors: [Anchor] = []
         var shift = 0
         var header: NSRange?
         var location = 0
@@ -260,61 +268,69 @@ enum Markdown {
             return NSRange(location: location, length: end - location)
         }
 
-        storage.beginEditing()
         while let line = nextLine() {
             guard line.length > 0, storage.attribute(.block, at: line.location + shift, effectiveRange: nil) == nil else {
                 header = nil
                 continue
             }
-            guard let first = header, tableDivider.firstMatch(in: text as String, range: line) != nil,
+            guard let first = header, tableDivider.firstMatch(in: source, range: line) != nil,
                   case let dividers = cells(text, line), case let titles = cells(text, first), titles.count == dividers.count else {
                 header = line
                 continue
             }
             header = nil
 
-            var rows = [titles]
+            let maxRows = maxCells / titles.count
+            var rows = [titles], isTooBig = maxRows == 0
             var end = location
-            while let row = nextLine(), pipe.firstMatch(in: text as String, range: row) != nil {
-                rows.append(cells(text, row))
+            while let row = nextLine(), pipe.firstMatch(in: source, range: row) != nil {
+                if rows.count < maxRows { rows.append(cells(text, row)) } else { isTooBig = true }
                 end = location
             }
             location = end
-            guard rows.count * titles.count <= maxCells else { continue }
+            guard !isTooBig else { continue }
 
             let alignments = dividers.map { range -> NSTextAlignment in
                 let mark = text.substring(with: range)
                 return mark.hasSuffix(":") ? (mark.hasPrefix(":") ? .center : .right) : .natural
             }
-            let table = NSTextTable()
-            table.numberOfColumns = titles.count
-            table.collapsesBorders = true
-            table.hidesEmptyCells = false
+            let old = NSRange(location: first.location + shift, length: end - first.location)
+            let table = renderTable(storage, rows: rows, alignments: alignments, start: old.location, shift: shift, anchors: &anchors)
+            storage.replaceCharacters(in: old, with: table)
+            shift += table.length - old.length
+            anchors.append(Anchor(source: end, rendered: end + shift))
+        }
+        return anchors
+    }
 
-            let widths = columnWidths(storage, rows: rows, shift: shift)
-            let start = first.location + shift
-            let rendered = NSMutableAttributedString()
-            for (row, ranges) in rows.enumerated() {
-                for column in titles.indices {
-                    let cell = NSMutableAttributedString()
+    private static func renderTable(_ storage: NSAttributedString, rows: [[NSRange]], alignments: [NSTextAlignment],
+                                    start: Int, shift: Int, anchors: inout [Anchor]) -> NSAttributedString {
+        let table = NSTextTable()
+        table.numberOfColumns = alignments.count
+        table.collapsesBorders = true
+        table.hidesEmptyCells = false
+
+        let widths = columnWidths(storage, rows: rows, shift: shift)
+        let newline = NSAttributedString(string: "\n", attributes: base)
+        let rendered = NSMutableAttributedString()
+        for (row, ranges) in rows.enumerated() {
+            autoreleasepool {
+                for column in alignments.indices {
+                    let cellStart = rendered.length
                     if column < ranges.count {
                         let range = ranges[column]
-                        anchors.append((range.location, start + rendered.length))
-                        cell.append(storage.attributedSubstring(from: NSRange(location: range.location + shift, length: range.length)))
+                        anchors.append(Anchor(source: range.location, rendered: start + cellStart))
+                        rendered.append(storage.attributedSubstring(from: NSRange(location: range.location + shift, length: range.length)))
                     }
-                    cell.append(NSAttributedString(string: "\n", attributes: base))
+                    rendered.append(newline)
+                    let cell = NSRange(location: cellStart, length: rendered.length - cellStart)
                     let style = cellStyle(table, row: row, column: column, width: widths[column], alignment: alignments[column])
-                    cell.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: cell.length))
-                    if row == 0 { addTraits(.bold, cell, NSRange(location: 0, length: cell.length)) }
-                    rendered.append(cell)
+                    rendered.addAttribute(.paragraphStyle, value: style, range: cell)
+                    if row == 0 { addTraits(.bold, rendered, cell) }
                 }
             }
-            storage.replaceCharacters(in: NSRange(location: start, length: end - first.location), with: rendered)
-            shift += rendered.length - (end - first.location)
-            anchors.append((end, end + shift))
         }
-        storage.endEditing()
-        return anchors
+        return rendered
     }
 
     /// Trimmed ranges of the cells in a table row.
@@ -338,8 +354,8 @@ enum Markdown {
     }
 
     /// Column widths in percent. Estimated from text length, which is much faster than measuring.
-    private static func columnWidths(_ storage: NSTextStorage, rows: [[NSRange]], shift: Int) -> [CGFloat] {
-        let text = storage.mutableString
+    private static func columnWidths(_ storage: NSAttributedString, rows: [[NSRange]], shift: Int) -> [CGFloat] {
+        let text = storage.string as NSString
         var word = [CGFloat](repeating: 0, count: rows[0].count), full = word
         for row in rows {
             for (column, range) in row.prefix(word.count).enumerated() {
@@ -347,7 +363,7 @@ enum Markdown {
                 storage.enumerateAttribute(.marker, in: NSRange(location: range.location + shift, length: range.length)) { value, range, _ in
                     if value == nil { visible += text.substring(with: range) }
                 }
-                let longest = visible.split(separator: " ").map(\.count).max() ?? 0
+                let longest = visible.split(separator: " ").lazy.map(\.count).max() ?? 0
                 word[column] = max(word[column], min(CGFloat(longest) * 10, 260) + 24)
                 full[column] = max(full[column], min(CGFloat(visible.count) * 8, 600) + 24)
             }
@@ -377,25 +393,63 @@ enum Markdown {
 
     // MARK: - Helpers
 
-    private static func dim(_ storage: NSTextStorage, _ range: NSRange) {
-        storage.addAttributes([.marker: true, .foregroundColor: NSColor.tertiaryLabelColor], range: range)
+    private static func dim(_ storage: NSMutableAttributedString, _ range: NSRange) {
+        storage.addAttribute(.marker, value: true, range: range)
+        storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: range)
     }
 
     private static func addTraits(_ traits: NSFontDescriptor.SymbolicTraits, _ storage: NSMutableAttributedString, _ range: NSRange) {
         storage.enumerateAttribute(.font, in: range) { value, range, _ in
             guard let font = value as? NSFont else { return }
-            let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(traits))
-            storage.addAttribute(.font, value: NSFont(descriptor: descriptor, size: font.pointSize) ?? font, range: range)
+            storage.addAttribute(.font, value: styled(font, traits), range: range)
         }
     }
 
+    // Creating fonts and styles is slow, and the same few are needed again and again.
+
+    private struct FontKey: Hashable {
+        let font: NSFont, traits: UInt32
+    }
+    private struct ParagraphKey: Hashable {
+        let indent: CGFloat, hanging: CGFloat, before: CGFloat
+    }
+    private static var styledFonts: [FontKey: NSFont] = [:]
+    private static var codeFonts: [CGFloat: NSFont] = [:]
+    private static var paragraphs: [ParagraphKey: NSParagraphStyle] = [:]
+    private static var widths: [String: CGFloat] = [:]
+
+    private static func styled(_ font: NSFont, _ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {
+        cached(FontKey(font: font, traits: traits.rawValue), in: &styledFonts) {
+            let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(traits))
+            return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
+        }
+    }
+
+    private static func codeFont(size: CGFloat) -> NSFont {
+        cached(size, in: &codeFonts) { .monospacedSystemFont(ofSize: size, weight: .regular) }
+    }
+
+    private static func width(of text: String) -> CGFloat {
+        cached(text, in: &widths) { (text as NSString).size(withAttributes: [.font: bodyFont]).width }
+    }
+
     private static func paragraph(indent: CGFloat = 0, hanging: CGFloat? = nil, before: CGFloat = 0) -> NSParagraphStyle {
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = 3
-        style.firstLineHeadIndent = indent
-        style.headIndent = hanging ?? indent
-        style.paragraphSpacingBefore = before
-        return style
+        cached(ParagraphKey(indent: indent, hanging: hanging ?? indent, before: before), in: &paragraphs) {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 3
+            style.firstLineHeadIndent = indent
+            style.headIndent = hanging ?? indent
+            style.paragraphSpacingBefore = before
+            return style
+        }
+    }
+
+    private static func cached<Key, Value>(_ key: Key, in cache: inout [Key: Value], make: () -> Value) -> Value {
+        if let value = cache[key] { return value }
+        if cache.count == 500 { cache.removeAll() } // like the numbers of a very long list
+        let value = make()
+        cache[key] = value
+        return value
     }
 
     private static func regex(_ pattern: String) -> NSRegularExpression {
