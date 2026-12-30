@@ -6,6 +6,8 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     var onClose: (() -> Void)?
 
     private let url: URL
+    /// Other text files are shown as they are.
+    private let isMarkdown: Bool
     private let storage = NSTextStorage()
     private let layout = MarkdownLayoutManager()
     private let textView: NSTextView
@@ -24,8 +26,11 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     /// Edited area as distances from the start and from the end of the text.
     private var pendingEdit: (head: Int, tail: Int)?
 
+    private static let markdownExtensions: Set = ["md", "markdown"]
+
     init(url: URL) throws {
         self.url = url
+        isMarkdown = Self.markdownExtensions.contains(url.pathExtension.lowercased())
 
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -148,8 +153,12 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
         if layout.isReading { textView.linkTextAttributes?[.foregroundColor] = NSColor.linkColor }
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: source)
-        Markdown.style(storage, reading: layout.isReading)
-        anchors = layout.isReading ? Markdown.renderTables(storage, source: source) : [(0, 0)]
+        if isMarkdown {
+            Markdown.style(storage, reading: layout.isReading)
+        } else {
+            storage.setAttributes(Markdown.plain, range: NSRange(location: 0, length: storage.length))
+        }
+        anchors = isMarkdown && layout.isReading ? Markdown.renderTables(storage, source: source) : [(0, 0)]
         storage.endEditing()
         pendingEdit = nil
         window.subtitle = ""
@@ -169,6 +178,10 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     }
 
     private func updateTypingAttributes() {
+        guard isMarkdown else {
+            textView.typingAttributes = Markdown.plain
+            return
+        }
         let caret = textView.selectedRange().location
         let isLineStart = caret == 0 || caret > storage.length || storage.mutableString.character(at: caret - 1) == 10
         textView.typingAttributes = isLineStart ? Markdown.base : storage.attributes(at: caret - 1, effectiveRange: nil)
@@ -388,7 +401,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
     func textDidChange(_ notification: Notification) {
         if let edit = pendingEdit {
             pendingEdit = nil
-            Markdown.style(storage, from: edit.head, to: storage.length - edit.tail, reading: false)
+            if isMarkdown { Markdown.style(storage, from: edit.head, to: storage.length - edit.tail, reading: false) }
             updateTypingAttributes()
         }
         isDirty = true
@@ -413,7 +426,7 @@ final class Document: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStor
               let target = URL(string: link, relativeTo: url)?.absoluteURL else { return true }
         if !target.isFileURL {
             if ["http", "https", "mailto"].contains(target.scheme?.lowercased()) { NSWorkspace.shared.open(target) }
-        } else if ["md", "markdown"].contains(target.pathExtension.lowercased()) {
+        } else if Self.markdownExtensions.contains(target.pathExtension.lowercased()) {
             NSApp.delegate?.application?(NSApp, open: [URL(fileURLWithPath: target.path)])
         } else if target.path != url.path {
             NSWorkspace.shared.activateFileViewerSelecting([target])

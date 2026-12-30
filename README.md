@@ -40,6 +40,7 @@ Opening a heavy code editor just to read a `.md` file is too much. This app does
 - **Clickable checkboxes.** Tick tasks with the mouse, even while reading
 - **Real tables.** Aligned columns, wrapped cells, a proper grid
 - **Live updates.** When another app changes the file, you see it right away, and your place stays
+- **Plain text too.** `.txt`, `.log`, `.csv` and other text files are shown as they are
 - **Light and dark** appearance, follows the system
 
 Headings, bold, italic, strikethrough, inline code, code blocks, quotes, nested lists, tasks, tables, links and rules are supported. Images are shown as their captions.

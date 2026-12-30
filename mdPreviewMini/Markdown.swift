@@ -36,6 +36,11 @@ enum Markdown {
         .font: bodyFont, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph(),
     ]
 
+    /// Text files that are not markdown. All letters have the same width, so columns stay aligned.
+    static let plain: [NSAttributedString.Key: Any] = [
+        .font: codeFont, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph(),
+    ]
+
     /// Lines that are nothing but hidden syntax shrink to a small gap when reading.
     private static let gapFont = NSFont.systemFont(ofSize: 5)
     private static let headingFonts = [28, 23, 19, 17, 15, 14].map { NSFont.boldSystemFont(ofSize: $0) }
