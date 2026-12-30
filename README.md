@@ -26,7 +26,7 @@ Opening a heavy code editor just to read a `.md` file is too much. This app does
 |  |  |
 |:--|:--|
 | **Fast** | the window is there in about 0.3 s |
-| **Light** | about 36 MB of memory, less than 1 MB on disk |
+| **Light** | about 36 MB of memory, about 1 MB on disk |
 | **Quiet** | no accounts, no settings, no network access of its own |
 | **Native** | pure AppKit, no dependencies, no web view |
 
